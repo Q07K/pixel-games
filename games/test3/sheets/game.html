@@ -44,7 +44,7 @@
 </head>
 <body>
 <canvas id="cv"></canvas>
-<div id="hint">방향키: 이동 · 스페이스: 공격/다음 스테이지 · Q/E·1/2/3: 무기 교체 · 4~0,I: 업그레이드(스테이지 클리어 시) · R: 재시작 · 레벨업=회복, 5레벨마다 무료 업그레이드 + 변이 보스</div>
+<div id="hint">방향키: 이동 · 스페이스: 공격/다음 스테이지 · Q/E·1/2/3: 무기 교체 · 4~0,I: 업그레이드(상점 오픈 시) · ESC: 일시정지(스텟 확인) · R: 재시작 · 레벨업=회복, 5레벨마다 무료 업그레이드 + 변이 보스</div>
 <div id="intro">
   <div class="box">
     <h1>SLIME HUNT</h1>
@@ -272,6 +272,8 @@ const UPG = [
 const upCost = (i) => UPG[i].base + uLv[i] * UPG[i].step;
 // ---- stage flow: clear the slime quota -> shop phase (upgrades) -> next stage ------------
 let stage = 1, stageKills = 0, stageGoal = 10, phase = "hunt";   // "hunt" | "shop"
+let paused = false;          // ESC pause screen (shows stats, freezes the world)
+let shopOpenT = 0;           // when the shop phase opened — grace so held SPACE can't skip it
 const stageTarget = () => 10 + (stage - 1) * 4;
 const interestRate = () => 0.10 + 0.05 * uLv[7];
 let banked = 0;                                       // gold added by the last clear's interest
@@ -645,6 +647,7 @@ const update = (dt) => {
           // ---- stage quota cleared: pay interest, open the shop phase ----
           if (phase === "hunt" && stageKills >= stageGoal) {
             phase = "shop";
+            shopOpenT = performance.now();
             interestPay();
             play("level");
             lvBanner = 1.4;
@@ -959,6 +962,34 @@ const draw = (now) => {
     coin(c.x + (13 - c.x) * ez, c.y + (29 - c.y) * p - c.arc * Math.sin(Math.PI * p));
   }
 
+  // ---- pause overlay (ESC) — the world freezes, stats show here ---------------------------
+  if (paused) {
+    w.fillStyle = "rgba(14,16,20,0.55)";
+    w.fillRect(0, 0, BW, BH);
+    const pw2 = 200, px2 = (BW - pw2) / 2, py2 = 38;
+    const rows = [
+      ["LV", lv],
+      ["ATK", (stats().dmg * stats().atk).toFixed(1)],
+      ["ATKSPD", stats().atkSpd.toFixed(2)],
+      ["CRIT", Math.round(stats().crit * 100) + "%"],
+      ["CRITDMG", stats().critMul.toFixed(2) + "X"],
+      ["MOVESPD", Math.round(stats().spd)],
+      ["CDR", Math.round(stats().cdr * 100) + "%"],
+      ["INT", Math.round(interestRate() * 100) + "%"],
+      ["SLAIN", slain],
+    ];
+    panel(px2, py2, pw2, 126);
+    const t = "PAUSED";
+    ptext((BW - ptwid(t, 2)) / 2, py2 + 8, t, "#e8e4d8", 2);
+    rows.forEach(([k, v], i) => {
+      const y = py2 + 26 + i * 9;
+      ptext(px2 + 14, y, k, "#9fb6c8");
+      ptext(px2 + pw2 - 18 - ptwid(String(v), 1), y, String(v), "#e8e4d8");
+    });
+    if (Math.floor(performance.now() / 500) % 2 === 0)
+      ptext((BW - ptwid("ESC RESUME", 1)) / 2, py2 + 117, "ESC RESUME", "#8ec87e");
+  }
+
   // ---- game over overlay ---------------------------------------------------------
   if (over) {
     w.fillStyle = "rgba(14,16,20,0.55)";
@@ -978,7 +1009,7 @@ let last = 0;
 const frame = (now) => {
   const dt = Math.min(0.05, (now - last) / 1000 || 0.016);
   last = now;
-  if (started) update(dt);     // intro overlay pauses the world
+  if (started && !paused) update(dt);     // intro / pause overlay freezes the world
   draw(now);
   requestAnimationFrame(frame);
 };
@@ -998,6 +1029,16 @@ Promise.all([
   imgs.arrow = rest[BPACKS.tree.length + BPACKS.fire.length];
   buildBgs();
   requestAnimationFrame(frame);
+});
+</script>
+</body>
+</html>imgs.arrow = rest[BPACKS.tree.length + BPACKS.fire.length];
+  buildBgs();
+  requestAnimationFrame(frame);
+});
+</script>
+</body>
+</html>imationFrame(frame);
 });
 </script>
 </body>
