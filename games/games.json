@@ -1,0 +1,37 @@
+{
+  "$schemaNote": "게임을 추가할 때마다 games 배열에 항목을 추가한다. 최신 게임이 먼저 정렬되어 표시됨.",
+  "schema": {
+    "slug": "폴더 이름 (games/<slug>/)",
+    "title": "게임 제목",
+    "description": "한 줄 소개",
+    "cover": "표지 이미지 경로 (예: games/<slug>/cover.png)",
+    "url": "게임 진입 페이지 (예: games/<slug>/)",
+    "tags": ["장르/특징 태그"],
+    "createdAt": "YYYY-MM-DD",
+    "production": {
+      "model": "메인 생성 모델 (예: claude-sonnet-4.5)",
+      "baseModel": "선택: 파인튜닝/기반 모델",
+      "plugins": ["사용한 플러그인·스킬·라이브러리"],
+      "timeSpent": "소요 시간 (예: 세션 합계 3일, 약 12시간)",
+      "notes": "선택: 제작 과정 메모"
+    }
+  },
+  "games": [
+    {
+      "slug": "test3",
+      "title": "슬라임 사냥",
+      "description": "기사님이 슬라임 무리를 사냥하는 픽셀 액션. 검·활·지팡이 3종 무기 전환, 코인 수집과 업그레이드, 5레벨마다 변하는 4종 바이옴(숲·습지·화산·얼음)과 변이 미니보스가 등장한다.",
+      "cover": "games/test3/sheets/scene_knight.png",
+      "url": "games/test3/sheets/game.html",
+      "tags": ["액션", "아케이드"],
+      "createdAt": "2026-12-10",
+      "production": {
+        "model": "qwen4-35b-a3b-uncensored (fp8)",
+        "baseModel": null,
+        "plugins": ["canvas 2d", "web audio api", "base64 sfx 임베드"],
+        "timeSpent": "미기재",
+        "notes": "스프라이트 시트·타임라인 gif·칩튠 sfx/bgm을 자체 생성한 에셋으로 구성. 파일 끝단 손상 잔여물 정리됨."
+      }
+    }
+  ]
+}

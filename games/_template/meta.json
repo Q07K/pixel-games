@@ -1,0 +1,16 @@
+{
+  "slug": "_template",
+  "title": "템플릿 게임 (예시)",
+  "description": "이 폴더를 통째로 복사해서 새 게임을 만든다. meta.json은 참고용 사본이고, 실제 목록은 games/games.json이 관리한다.",
+  "cover": "games/_template/cover.png",
+  "url": "games/_template/",
+  "tags": ["예시"],
+  "createdAt": "2026-01-01",
+  "production": {
+    "model": "claude-sonnet-4.5",
+    "baseModel": null,
+    "plugins": ["canvas", "howler.js"],
+    "timeSpent": "예: 약 4시간",
+    "notes": "필요 없으면 null / 생략 가능"
+  }
+}

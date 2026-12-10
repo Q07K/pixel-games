@@ -1,0 +1,785 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>슬라임 사냥</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #14161a; overflow: hidden; }
+  body { display: flex; align-items: center; justify-content: center; }
+  canvas { image-rendering: pixelated; }
+  #hint {
+    position: fixed; bottom: 10px; left: 0; right: 0; text-align: center;
+    color: #5b6470; font: 12px/1.4 monospace; user-select: none;
+  }
+</style>
+</head>
+<body>
+<canvas id="cv"></canvas>
+<div id="hint">방향키: 이동 · 스페이스: 공격 · Q/E·1/2/3: 무기 교체 · 4~0: 업그레이드 · R: 재시작 · 레벨업=회복, 5레벨마다 무료 업그레이드 + 변이 보스</div>
+<script src="game_pack.js"></script>
+<script src="game_pack_biome.js"></script>
+<script src="game_sfx.js"></script>
+<script>
+"use strict";
+const BW = PACKS.bg.w, BH = PACKS.bg.h;   // 640 x 200 world — the whole map fits the screen
+const SCALE = 3;
+
+const cv = document.getElementById("cv");
+const ctx = cv.getContext("2d");
+cv.width = BW * SCALE; cv.height = BH * SCALE;
+ctx.imageSmoothingEnabled = false;
+
+const wc = document.createElement("canvas");
+wc.width = BW; wc.height = BH;
+const w = wc.getContext("2d");
+w.imageSmoothingEnabled = false;
+
+// ---- audio: chiptune sfx (wav) + looping bgm ----------------------------------------------------------------
+const AC = new (window.AudioContext || window.webkitAudioContext)();
+const sfx = {};
+// prefer the embedded base64 (works on file://), fall back to the .wav fetch
+const loadSfx = (name) =>
+  fetch((window.SFX && window.SFX[name]) || name + ".wav")
+    .then((r) => r.arrayBuffer()).then((b) => AC.decodeAudioData(b)).then((b) => (sfx[name] = b));
+const play = (name, vol = 1, rate = 1) => {
+  const b = sfx[name]; if (!b || AC.state === "suspended") return;
+  const src = AC.createBufferSource(); src.buffer = b; src.playbackRate.value = rate;
+  const g = AC.createGain(); g.gain.value = vol;
+  src.connect(g); g.connect(AC.destination); src.start();
+};
+const sfxJit = () => 0.94 + Math.random() * 0.12;          // detune repeats so hits feel less robotic
+let bgmEl = null;
+const startBgm = () => {
+  AC.resume();
+  if (!bgmEl) { bgmEl = new Audio("bgm.wav"); bgmEl.loop = true; bgmEl.volume = 0.42; bgmEl.play(); }
+};
+addEventListener("keydown", startBgm);
+addEventListener("pointerdown", startBgm);
+
+// ---- assets ---------------------------------------------------------------------
+const load = (src) => new Promise((res) => { const i = new Image(); i.onload = () => res(i); i.src = src; });
+const imgs = {};
+const CHAR = PACKS.chars, CMAP = CHAR.map;
+
+const drawChar = (img, idx, ax, ay, x, y, flip, sc = 1) => {
+  const dw = CHAR.w * sc, dh = CHAR.h * sc;
+  const dx = Math.round(x - ax * sc), dy = Math.round(y - ay * sc);
+  if (!flip) { w.drawImage(img, idx * CHAR.w, 0, CHAR.w, CHAR.h, dx, dy, dw, dh); return; }
+  w.save(); w.translate(dx + dw, dy); w.scale(-1, 1);
+  w.drawImage(img, idx * CHAR.w, 0, CHAR.w, CHAR.h, 0, 0, dw, dh);
+  w.restore();
+};
+const shadow = (x, y, rx, ry, a) => {
+  w.save(); w.globalAlpha = a; w.fillStyle = "#181a1e";
+  w.beginPath(); w.ellipse(x, y, rx, ry, 0, 0, Math.PI * 2); w.fill();
+  w.restore();
+};
+// segmented hp bar: one cell per hit point, 1px gaps, dark backing
+const pips = (cx, y, hp, max, col) => {
+  const cw = 3, gap = 1, wid = max * cw + (max - 1) * gap;
+  const x0 = Math.round(cx - wid / 2);
+  w.fillStyle = "rgba(14,16,20,0.7)"; w.fillRect(x0 - 1, y - 1, wid + 2, 4);
+  for (let i = 0; i < max; i++) {
+    w.fillStyle = i < hp ? col : "#3a3f48";
+    w.fillRect(x0 + i * (cw + gap), y, cw, 2);
+  }
+};
+
+// ---- 3x5 pixel font (ported from the asset pipeline's P.FONT) ------------------------------
+const FONT = {
+  A: "010101111101101", B: "110101110101110", C: "011100100100011", D: "110101101101110", E: "111100110100111",
+  F: "111100110100100", G: "011100101101011", H: "101101111101101", I: "111010010010111", J: "001001001101010",
+  K: "101101110101101", L: "100100100100111", M: "101111111101101", N: "110101101101101", O: "010101101101010",
+  P: "110101110100100", Q: "010101101110011", R: "110101110101101", S: "011100010001110", T: "111010010010010",
+  U: "101101101101111", V: "101101101101010", W: "101101111111101", X: "101101010101101", Y: "101101010010010",
+  Z: "111001010100111", 0: "111101101101111", 1: "010110010010111", 2: "110001010100111", 3: "110001010001110",
+  4: "101101111001001", 5: "111100110001110", 6: "011100111101111", 7: "111001010010010", 8: "111101111101111",
+  9: "111101111001110", "-": "000000111000000", ".": "000000000000010", ":": "000010000010000", "/": "001001010100100",
+  "+": "000010111010000", "(": "010100100100010", ")": "010001001001010", "#": "101111101111101", " ": "",
+  "!": "010010010000010",
+};
+const ptext = (x, y, str, col, sc = 1) => {
+  w.fillStyle = col;
+  let cx = x;
+  for (const ch of String(str).toUpperCase()) {
+    const g = FONT[ch];
+    if (g && g.length)
+      for (let j = 0; j < 5; j++) for (let i = 0; i < 3; i++)
+        if (g[j * 3 + i] === "1") w.fillRect(cx + i * sc, y + j * sc, sc, sc);
+    cx += 4 * sc;
+  }
+};
+const ptwid = (str, sc = 1) => String(str).length * 4 * sc - sc;
+
+// heart: 5x4 pixel heart
+const heart = (x, y, col) => {
+  w.fillStyle = col;
+  w.fillRect(x, y + 1, 2, 2); w.fillRect(x + 3, y + 1, 2, 2);
+  w.fillRect(x + 1, y, 3, 1);
+  w.fillRect(x + 1, y + 3, 3, 1); w.fillRect(x + 2, y + 4, 1, 1);
+};
+// 5x5 gold coin
+const coin = (cx, cy) => {
+  const x = Math.round(cx), y = Math.round(cy);
+  w.fillStyle = "#6e4a16"; w.fillRect(x - 2, y - 2, 5, 5);
+  w.fillStyle = "#e8b83c"; w.fillRect(x - 1, y - 1, 3, 3);
+  w.fillStyle = "#ffe894"; w.fillRect(x - 1, y - 1, 1, 1);
+};
+
+// ---- world ----------------------------------------------------------------------
+const PLAY = { x0: 8, x1: BW - 8, y0: 104, y1: BH - 6 };
+const TREE = PACKS.tree, FIRE = PACKS.fire;
+const rnd = (a, b) => a + Math.random() * (b - a);
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+
+const HOP_V = 93.8, HOP_G = 400;
+const HOP_T = (2 * HOP_V) / HOP_G;
+const hopY = (t) => HOP_V * t - (HOP_G * t * t) / 2;
+
+// weapons: index into the packed sets, reach/dmg/knock differ per weapon
+const WEAPONS = [
+  { name: "장검", walk: CMAP.KW, atk: CMAP.KA, die: CMAP.KD, reach: 22, dmg: 2, kb: 7,  cd: 0.50 },
+  { name: "도끼", walk: CMAP.KW2, atk: CMAP.KA2, die: CMAP.KD2, reach: 26, dmg: 3, kb: 12, cd: 0.68 },
+  { name: "지팡이", walk: CMAP.KW3, atk: CMAP.KA3, die: CMAP.KD3, reach: 30, dmg: 2, kb: 17, cd: 0.62 },
+  { name: "궁", walk: CMAP.AW, atk: CMAP.AA, die: CMAP.AD, reach: 34, dmg: 2, kb: 10, cd: 0.55, projectile: true, range: 92, spd: 175 },
+];
+let wIdx = 0;
+
+// ---- progression: level, exp, gold, upgrades -------------------------------------
+const EXP_NEED = [10, 14, 19, 25, 32, 40, 49, 59, 70, 82, 95, 109, 124, 140, 157, 175, 194, 214, 235];
+let lv = 1, exp = 0, gold = 0;
+let uLv = [0, 0, 0, 0, 0, 0, 0];  // weapon / atkSpd / crit / critDmg / atk / move / cdr
+let freeUps = 0;                    // milestone rewards: free upgrade tokens
+const UPG = [
+  { key: "4", name: "WEAPON", base: 25, step: 25 },
+  { key: "5", name: "ATKSPD", base: 15, step: 12 },
+  { key: "6", name: "CRIT", base: 20, step: 15 },
+  { key: "7", name: "CRITDMG", base: 30, step: 20 },
+  { key: "8", name: "ATTACK", base: 25, step: 20 },
+  { key: "9", name: "MOVESPD", base: 15, step: 12 },
+  { key: "0", name: "CDR", base: 25, step: 20 },
+];
+const upCost = (i) => UPG[i].base + uLv[i] * UPG[i].step;
+const buy = (i) => {
+  if (freeUps > 0) freeUps--;                    // milestone token: free upgrade
+  else if (gold >= upCost(i)) gold -= upCost(i);
+  else return;
+  uLv[i]++;
+};
+const stats = () => ({
+  dmg: (1 + 0.25 * uLv[0]) * (1 + 0.02 * (lv - 1)),  // weapon level: +25% weapon damage; levelup: +2% per level
+  atkSpd: 1 + 0.10 * uLv[1],                // attack speed
+  crit: Math.min(0.6, 0.05 + 0.05 * uLv[2]), // crit chance
+  critMul: 1.5 + 0.25 * uLv[3],              // crit damage
+  atk: (1 + 0.10 * uLv[4]) * (1 + 0.02 * (lv - 1)),  // attack power (+ level bonus)
+  spd: 46 * (1 + 0.06 * uLv[5]),             // move speed
+  cdr: Math.max(0.35, 1 - 0.08 * uLv[6]),    // cooldown reduction
+});
+// levelup payoff: heal, spark burst, rising banner; every 5th level = free upgrade
+let lvBanner = 0, lvBannerTxt = "LEVEL UP!";
+const sparks = [];
+const burst = (x, y, cols, n) => {
+  for (let i = 0; i < n; i++) {
+    const a = (i / n) * Math.PI * 2;
+    sparks.push({
+      x, y, vx: Math.cos(a) * rnd(22, 40), vy: Math.sin(a) * rnd(18, 34) - 12,
+      t: 0, dur: rnd(0.5, 0.8), col: cols[i % cols.length],
+    });
+  }
+};
+const levelFx = () => {
+  const milestone = lv % 5 === 0;
+  if (milestone) { freeUps++; lvBannerTxt = "FREE UPG!"; }
+  lvBanner = 1.4;
+  knight.hp = Math.min(knight.maxHp, knight.hp + 2);
+  burst(knight.x, knight.y - 16, milestone ? ["#ffd040", "#c080f0", "#e8e4d8"] : ["#ffd040", "#e8e4d8"], 14);
+  // mutated mini-boss joins the fight (only one at a time)
+  if (!slimes.some((s) => s.boss)) spawnBoss();
+};
+const gainExp = (n) => {
+  exp += n;
+  while (lv < 20 && exp >= EXP_NEED[lv - 1]) {
+    exp -= EXP_NEED[lv - 1]; lv++; levelFx();
+    const nb = biomeOf();                    // biome flips on the same 5-level marks
+    if (nb !== biome) { prevBiome = biome; biome = nb; biomeFade = BIOME_FADE; }
+  }
+};
+
+const knight = {
+  x: BW / 2, y: 160, face: 1, speed: 46,
+  hp: 10, maxHp: 10, inv: 0, deathT: 0,
+  state: "idle", anim: 0, at: 0, cd: 0,
+};
+const slimes = [];
+const arrows = [];     // flying arrows (bow)
+const coins = [];      // gold flying to the HUD
+const floaters = [];   // damage numbers
+let slain = 0, over = false;
+const SQUAD = 16;
+let SLIME_HP = 2;
+const slimeHp = () => SLIME_HP + Math.floor((lv - 1) / 2);
+
+const spawnSlime = () => {
+  for (let tries = 0; tries < 30; tries++) {
+    const x = rnd(PLAY.x0 + 10, PLAY.x1 - 10), y = rnd(PLAY.y0 + 8, PLAY.y1 - 4);
+    if (Math.hypot(x - TREE.pos[0], y - TREE.pos[1]) < 26) continue;
+    if (Math.hypot(x - FIRE.pos[0], y - FIRE.pos[1]) < 24) continue;
+    if (Math.hypot(x - knight.x, y - knight.y) < 40) continue;
+    slimes.push({
+      x, y, hp: slimeHp(), face: 1, state: "idle", anim: rnd(0, 6),
+      hopT: 0, hopFrom: null, hopTo: null, restT: rnd(0.2, 1.4),
+      hurtT: 0, dieT: 0, atkT: 0, hitDone: false, kb: 0,
+    });
+    return;
+  }
+};
+for (let i = 0; i < SQUAD; i++) spawnSlime();
+
+// mutated mini-boss: 1.5x size, 4x hp, 4x gold — spawns on level up
+const spawnBoss = () => {
+  for (let tries = 0; tries < 30; tries++) {
+    const x = rnd(PLAY.x0 + 12, PLAY.x1 - 12), y = rnd(PLAY.y0 + 8, PLAY.y1 - 4);
+    if (Math.hypot(x - TREE.pos[0], y - TREE.pos[1]) < 30) continue;
+    if (Math.hypot(x - FIRE.pos[0], y - FIRE.pos[1]) < 28) continue;
+    if (Math.hypot(x - knight.x, y - knight.y) < 50) continue;
+    slimes.push({
+      x, y, hp: slimeHp() * 4, boss: true, face: 1, state: "idle", anim: rnd(0, 6),
+      hopT: 0, hopFrom: null, hopTo: null, restT: rnd(0.4, 1.2),
+      hurtT: 0, dieT: 0, atkT: 0, hitDone: false, kb: 0,
+    });
+    burst(x, y - 8, ["#c080f0", "#e8e4d8"], 12);   // purple arrival sparkles
+    play("boss");
+    return;
+  }
+};
+
+// slime body colour shifts every 5 levels (base green -> purple -> red -> cyan)
+const SLIME_TINT = ["none", "hue-rotate(140deg)", "hue-rotate(250deg) saturate(1.2)", "hue-rotate(60deg) saturate(1.4)"];
+const biomeOf = () => Math.min(3, Math.floor((lv - 1) / 5));   // shared with the background
+const slimeTint = () => SLIME_TINT[biomeOf()];
+
+// ---- biomes: green=nature, purple=swamp(mushrooms), red=volcano, cyan=ice --------------
+// each variant is pre-rendered once at boot: recolour the base bg, then sprinkle decorations
+const BIOME_FADE = 0.9;
+let biome = 0, prevBiome = 0, biomeFade = 0;
+let bgCans = [];
+
+const decoShroom = (g, x, y, cap) => {
+  g.fillStyle = "#d8ccb4"; g.fillRect(x - 1, y - 2, 2, 3);                     // stem
+  g.fillStyle = cap;
+  g.fillRect(x - 3, y - 5, 7, 3); g.fillRect(x - 2, y - 6, 5, 1);              // cap
+  g.fillStyle = "#f0ead8";
+  g.fillRect(x - 1, y - 5, 1, 1); g.fillRect(x + 2, y - 4, 1, 1);              // spots
+};
+const decoLavaRock = (g, x, y) => {
+  g.fillStyle = "#4a3a38"; g.fillRect(x - 3, y - 3, 7, 3); g.fillRect(x - 2, y - 4, 5, 1);
+  g.fillStyle = "#f08030"; g.fillRect(x - 1, y - 3, 1, 3); g.fillRect(x + 1, y - 2, 2, 1);  // glowing crack
+};
+const decoCrystal = (g, x, y) => {
+  g.fillStyle = "#a8d0e8";
+  g.fillRect(x, y - 6, 2, 6); g.fillRect(x - 1, y - 4, 1, 4); g.fillRect(x + 2, y - 3, 1, 3);
+  g.fillStyle = "#e8f4fb"; g.fillRect(x, y - 6, 1, 5);                          // highlight
+};
+const buildBgs = () => {
+  bgCans = [null, null, null, null].map((_, i) => {
+    const c = document.createElement("canvas"); c.width = BW; c.height = BH;
+    const g = c.getContext("2d"); g.imageSmoothingEnabled = false;
+    g.drawImage(imgs.bg, 0, 0);
+    // biome recolour: multiply tint keeps the pixel shading, shifts the hue
+    const TINT = [null, "#9cc8a4", "#e09468", "#bcd2ea"];
+    if (TINT[i]) {
+      g.globalCompositeOperation = "multiply";
+      g.fillStyle = TINT[i]; g.fillRect(0, 0, BW, BH);
+      g.globalCompositeOperation = "source-over";
+    }
+    if (i === 1) {   // swamp: mushrooms
+      for (let k = 0; k < 12; k++)
+        decoShroom(g, rnd(20, BW - 22), rnd(PLAY.y0 + 10, BH - 10), k % 2 ? "#a058c0" : "#c85070");
+    } else if (i === 2) {   // volcano: glowing rocks (the lava vent prop handles the fire)
+      for (let k = 0; k < 7; k++) decoLavaRock(g, rnd(20, BW - 22), rnd(PLAY.y0 + 12, BH - 10));
+    } else if (i === 3) {   // ice: crystals + snow specks
+      for (let k = 0; k < 10; k++) decoCrystal(g, rnd(20, BW - 24), rnd(PLAY.y0 + 12, BH - 8));
+      g.fillStyle = "rgba(240,248,255,0.7)";
+      for (let k = 0; k < 60; k++) g.fillRect(rnd(8, BW - 9), rnd(PLAY.y0, BH - 5), 1, 1);
+    }
+    return c;
+  });
+};
+
+const spawnCoins = (x, y, g) => {
+  const n = Math.min(4, g);
+  for (let i = 0; i < n; i++)
+    coins.push({ x: x + rnd(-3, 3), y: y + rnd(-2, 2), t: -i * 0.07, dur: 0.65 + i * 0.05, arc: rnd(10, 16) });
+};
+
+const HURT_MS = 90, SLA_SH = [90, 80, 70, 90, 110];
+const DIE_MS = [120, 120, 120, 150, 150];
+
+// ---- input -----------------------------------------------------------------------
+const keys = {};
+addEventListener("keydown", (e) => {
+  if (["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Space"].includes(e.code)) e.preventDefault();
+  keys[e.code] = true;
+  if (e.code === "KeyQ") wIdx = (wIdx + WEAPONS.length - 1) % WEAPONS.length;
+  if (e.code === "KeyE") wIdx = (wIdx + 1) % WEAPONS.length;
+  if (e.code === "Digit1") wIdx = 0;
+  if (e.code === "Digit2") wIdx = 1;
+  if (e.code === "Digit3") wIdx = 2;
+  if (e.code === "Digit4") buy(0);
+  if (e.code === "Digit5") buy(1);
+  if (e.code === "Digit6") buy(2);
+  if (e.code === "Digit7") buy(3);
+  if (e.code === "Digit8") buy(4);
+  if (e.code === "Digit9") buy(5);
+  if (e.code === "Digit0") buy(6);
+  if (e.code === "KeyR" && over) reset();
+});
+addEventListener("keyup", (e) => { keys[e.code] = false; });
+
+const reset = () => {
+  knight.hp = knight.maxHp; knight.inv = 0; knight.state = "idle"; knight.anim = 0; knight.deathT = 0;
+  knight.x = BW / 2; knight.y = 160;
+  slimes.length = 0; coins.length = 0; floaters.length = 0; arrows.length = 0; sparks.length = 0;
+  slain = 0; over = false; lvBanner = 0; freeUps = 0;
+  biome = 0; prevBiome = 0; biomeFade = 0;
+  lv = 1; exp = 0; gold = 0; uLv = [0, 0, 0, 0, 0, 0, 0];
+  for (let i = 0; i < SQUAD; i++) spawnSlime();
+};
+
+const hurtKnight = (dmg, dirX) => {
+  if (knight.inv > 0 || over) return;
+  knight.hp -= dmg;
+  knight.inv = 0.9;
+  knight.x = clamp(knight.x + dirX * 5, PLAY.x0, PLAY.x1);
+  if (knight.hp <= 0) { knight.hp = 0; over = true; knight.deathT = 0; knight.state = "die"; }
+};
+
+// ---- update -------------------------------------------------------------------------
+const attackHits = new Set([3, 4, 5, 6, 7]);
+let respawnT = 1.2;
+
+const update = (dt) => {
+  const st = stats();
+  const wp = WEAPONS[wIdx];
+  if (over) {
+    knight.deathT += dt * 1000;   // death anim: 4 poses, then hold the last one
+  } else {
+    let dx = 0, dy = 0;
+    if (keys.ArrowLeft) dx -= 1;
+    if (keys.ArrowRight) dx += 1;
+    if (keys.ArrowUp) dy -= 1;
+    if (keys.ArrowDown) dy += 1;
+    const moving = dx !== 0 || dy !== 0;
+    if (dx > 0) knight.face = 1; else if (dx < 0) knight.face = -1;
+
+    knight.inv = Math.max(0, knight.inv - dt);
+
+    if (knight.state === "attack") {
+      // swing plays out faster with attack speed, and CDR shortens the
+      // motion too — so investing in either visibly speeds up the attack
+      knight.anim += dt * 1000 * st.atkSpd / st.cdr;
+      const f = Math.floor(knight.anim / 60);
+      if (f >= 12) { knight.state = moving ? "walk" : "idle"; knight.anim = 0; }
+      else if (wp.projectile && f === 6 && !knight.arrowDone) {
+        knight.arrowDone = true;   // release: fire the arrow
+        arrows.push({
+          x: knight.x + knight.face * 14, y: knight.y - 21, x0: knight.x,
+          face: knight.face, t: 0, range: wp.range, spd: wp.spd, dmg: wp.dmg, kb: wp.kb,
+        });
+      }
+      else if (attackHits.has(f) && !wp.projectile) {
+        for (const s of slimes) {
+          if (s.state === "dying" || s.hitBySwing) continue;
+          const rx = (s.x - knight.x) * knight.face;
+          const band = s.boss ? 18 : 13;             // bigger hitbox for the boss
+          if (rx > -4 && rx < wp.reach + (s.boss ? 5 : 0) && Math.abs(s.y - knight.y) < band) {
+            s.hitBySwing = true;
+            let d = wp.dmg * st.dmg * st.atk;
+            const crit = Math.random() < st.crit;
+            if (crit) d *= st.critMul;
+            d = Math.max(1, Math.round(d));
+            s.hp -= d;
+            s.kb = knight.face * wp.kb;
+            s.state = "hurt"; s.hurtT = 0;
+            s.hopTo = null; s.hopFrom = null; // a hit mid-hop must not jam the mover
+            floaters.push({ x: s.x, y: s.y - 14, t: 0, str: String(d), crit });
+          }
+        }
+      }
+      // strafe while swinging: moving keys during an attack keep you sliding
+      if (moving && f < 12) {
+        const n = Math.hypot(dx, dy);
+        const strafe = 0.6; // slowed to keep the swing readable
+        knight.x = clamp(knight.x + (dx / n) * st.spd * strafe * dt, PLAY.x0, PLAY.x1);
+        knight.y = clamp(knight.y + (dy / n) * st.spd * 0.7 * strafe * dt, PLAY.y0, PLAY.y1);
+      }
+    } else {
+      knight.cd = Math.max(0, knight.cd - dt);
+      if (keys.Space && knight.cd <= 0) {
+        knight.state = "attack"; knight.anim = 0; knight.arrowDone = false;
+        knight.cd = wp.cd / st.atkSpd * st.cdr;
+        for (const s of slimes) s.hitBySwing = false;
+        if (!wp.projectile) play("swing", 0.8, sfxJit());
+      } else if (moving) {
+        knight.state = "walk"; knight.anim += dt * 1000;
+        const n = Math.hypot(dx, dy);
+        knight.x = clamp(knight.x + (dx / n) * st.spd * dt, PLAY.x0, PLAY.x1);
+        knight.y = clamp(knight.y + (dy / n) * st.spd * 0.7 * dt, PLAY.y0, PLAY.y1);
+      } else { knight.state = "idle"; knight.anim += dt * 1000; }
+    }
+
+    // --- slimes ---
+    for (const s of slimes) {
+      if (s.state === "hurt") {
+        s.hurtT += dt * 1000;
+        s.x += (s.kb / 0.2) * dt;
+        if (s.hurtT >= HURT_MS * 2) {
+          if (s.hp <= 0) { s.state = "dying"; s.dieT = 0; }
+          else { s.state = "idle"; s.anim = 0; s.restT = rnd(0.1, 0.5); }
+        }
+      } else if (s.state === "dying") {
+        s.dieT += dt * 1000;
+        const lens = DIE_MS.reduce((a, v) => (a.push(a[a.length - 1] + v), a), [0]);
+        if (s.dieT >= lens[5] + 700) s.dead = true;
+        if (!s.counted && s.dieT > 300) {
+          slain++; s.counted = true;
+          const base = 5 + lv;                       // gold now scales with level
+          const g = s.boss ? base * 4 : base;
+          gold += g;
+          gainExp(s.boss ? 6 : 2);
+          spawnCoins(s.x, s.y, g);
+          if (s.boss) burst(s.x, s.y - 8, ["#c080f0", "#ffd040"], 10);
+        }
+      } else if (s.state === "hop") {
+        s.hopT += dt;
+        if (s.hopT >= HOP_T) {
+          s.x = s.hopTo.x; s.y = s.hopTo.y;
+          s.hopTo = null;   // free the "deciding" gate so it can hop or lunge again
+          s.state = "idle"; s.anim = 0; s.restT = rnd(0.3, 1.6);
+        }
+      } else if (s.state === "attack") {
+        // lunge: advance +6.5 px during the leap, bite on frames 3-4
+        s.atkT += dt * 1000;
+        const f = Math.min(5, Math.floor(s.atkT / 95));
+        const adv = [0, 0, 1.5, 3.5, 5, 5.8][f];
+        const px = s.atkFrom.x + s.face * adv, py = s.atkFrom.y;
+        if (f >= 3 && !s.hitDone) {
+          s.hitDone = true;
+          const band = s.boss ? 18 : 13;
+          if (Math.abs(px + s.face * 5 - knight.x) < band && Math.abs(py - knight.y) < band)
+            hurtKnight(s.boss ? 2 : 1, s.face);
+        }
+        if (s.atkT >= 95 * 6) {
+          s.x = clamp(s.atkFrom.x + s.face * 6.5, PLAY.x0, PLAY.x1);
+          s.y = s.atkFrom.y;
+          s.state = "idle"; s.anim = 0; s.restT = rnd(0.5, 1.1);
+        } else { s.x = px; s.y = py; }
+      } else { // idle: breathe; wander — or lunge at a close knight
+        s.anim += dt;
+        s.restT -= dt;
+        if (s.restT <= 0 && s.hopTo === null) {
+          const d = Math.hypot(knight.x - s.x, knight.y - s.y);
+          if (d < 34 && !over) {
+            s.face = knight.x >= s.x ? 1 : -1;
+            s.state = "attack"; s.atkT = 0; s.hitDone = false;
+            s.atkFrom = { x: s.x, y: s.y };
+          } else {
+            let tx = s.x + rnd(-26, 26), ty = s.y + rnd(-14, 14);
+            if (d < 34 && d > 0.1) { tx = s.x + ((s.x - knight.x) / d) * rnd(14, 26); ty = s.y + ((s.y - knight.y) / d) * rnd(8, 14); }
+            s.hopFrom = { x: s.x, y: s.y };
+            s.hopTo = { x: clamp(tx, PLAY.x0, PLAY.x1), y: clamp(ty, PLAY.y0, PLAY.y1) };
+            s.hopT = 0; s.state = "hop"; s.anim = 0;
+          }
+        }
+      }
+    }
+  }
+  // --- flying arrows: travel until they hit a slime or run out of range ---
+  for (let i = arrows.length - 1; i >= 0; i--) {
+    const a = arrows[i];
+    a.t += dt;
+    a.x += a.face * a.spd * dt;
+    let dead = Math.abs(a.x - a.x0) > a.range || a.x < -8 || a.x > BW + 8;
+    if (!dead) {
+      for (const s of slimes) {
+        if (s.state === "dying") continue;
+        // compare against the slime's body centre (s.y - 10), not its feet
+        const hw = s.boss ? 10 : 7, hh = s.boss ? 20 : 14;
+        if (Math.abs(s.x - a.x) < hw && Math.abs(s.y - (s.boss ? 15 : 10) - a.y) < hh) {
+          let d = a.dmg * st.dmg * st.atk;
+          const crit = Math.random() < st.crit;
+          if (crit) d *= st.critMul;
+          d = Math.max(1, Math.round(d));
+          s.hp -= d;
+          s.kb = a.face * a.kb;
+          s.state = "hurt"; s.hurtT = 0;
+          s.hopTo = null; s.hopFrom = null;
+          floaters.push({ x: s.x, y: s.y - 14, t: 0, str: String(d), crit });
+          dead = true;
+          break;
+        }
+      }
+    }
+    if (dead) arrows.splice(i, 1);
+  }
+  for (let i = slimes.length - 1; i >= 0; i--) if (slimes[i].dead) slimes.splice(i, 1);
+  respawnT -= dt;
+  if (respawnT <= 0) {
+    respawnT = 1.4;
+    if (slimes.length < SQUAD + 4) spawnSlime();
+  }
+  // gold coins and damage floaters
+  for (let i = coins.length - 1; i >= 0; i--) { coins[i].t += dt; if (coins[i].t > coins[i].dur) coins.splice(i, 1); }
+  for (let i = floaters.length - 1; i >= 0; i--) { floaters[i].t += dt; if (floaters[i].t > 0.8) floaters.splice(i, 1); }
+  // levelup sparks + banner timer
+  if (lvBanner > 0) lvBanner -= dt;
+  if (biomeFade > 0) biomeFade -= dt;
+  for (let i = sparks.length - 1; i >= 0; i--) {
+    const p = sparks[i]; p.t += dt;
+    p.x += p.vx * dt; p.y += p.vy * dt; p.vy += 60 * dt;
+    if (p.t > p.dur) sparks.splice(i, 1);
+  }
+};
+
+// ---- draw ---------------------------------------------------------------------------------
+const draw = (now) => {
+  w.drawImage(bgCans[biome], 0, 0);
+  if (biomeFade > 0) {                        // old biome fades out on top of the new one
+    w.globalAlpha = clamp(biomeFade / BIOME_FADE, 0, 1);
+    w.drawImage(bgCans[prevBiome], 0, 0);
+    w.globalAlpha = 1;
+  }
+  const sprites = [];
+
+  sprites.push({ y: knight.y, f: () => {
+    const wp = WEAPONS[wIdx];
+    shadow(knight.x + 1, knight.y + 1, 8, 2.6, 0.3);
+    const hurtFlash = knight.inv > 0 && Math.floor(knight.inv * 12) % 2 === 0;
+    let idx;
+    if (over) idx = wp.die + Math.min(3, Math.floor(knight.deathT / 200)); // die anim, then hold
+    else if (knight.state === "attack") idx = wp.atk + Math.min(11, Math.floor(knight.anim / 60));
+    else if (knight.state === "walk") idx = wp.walk + Math.floor(knight.anim / 100) % 8;
+    else idx = wp.walk + Math.floor(knight.anim / 400) % 8;
+    if (hurtFlash) { w.globalAlpha = 0.45; }
+    drawChar(imgs.chars, idx, 16, 45, knight.x, knight.y, knight.face < 0);
+    w.globalAlpha = 1;
+  }});
+
+  for (const s of slimes) {
+    let gy = s.y, air = 0, idx;
+    if (s.state === "hop") {
+      const t = Math.min(s.hopT, HOP_T);
+      air = hopY(t);
+      gy = s.hopFrom.y + (s.hopTo.y - s.hopFrom.y) * (t / HOP_T);
+      s.x = s.hopFrom.x + (s.hopTo.x - s.hopFrom.x) * (t / HOP_T); s.y = gy;
+      idx = CMAP.SM + Math.min(7, Math.floor((t / HOP_T) * 8));
+    } else if (s.state === "hurt") {
+      idx = CMAP.SH + Math.min(3, Math.floor(s.hurtT / HURT_MS));
+    } else if (s.state === "dying") {
+      const lens = DIE_MS.reduce((a, v) => (a.push(a[a.length - 1] + v), a), [0]);
+      let tt = s.dieT, k = 4;
+      for (let i = 0; i < 5; i++) if (tt < lens[i + 1]) { k = i; break; }
+      idx = CMAP.SD + k;
+    } else if (s.state === "attack") {
+      const f = Math.min(5, Math.floor(s.atkT / 95));
+      idx = CMAP.SA + f;
+      air = f === 2 || f === 3 || f === 4 ? [0, 0, 3, 7, 4][f] : 0;
+    } else {
+      idx = CMAP.SI + Math.floor(s.anim * 10) % 6;
+    }
+    const sh = air > 0 ? clamp(1 - air / 14, 0.4, 1) : 1;
+    const flat = s.state === "dying" && s.dieT > 400;
+    const maxHp = s.boss ? slimeHp() * 4 : slimeHp();
+    sprites.push({ y: gy, f: () => {
+      if (!flat) shadow(s.x, gy + 1, (s.boss ? 9 : 6) * sh, (s.boss ? 3 : 2) * sh, 0.25 * sh);
+      w.save();
+      w.filter = s.boss ? "sepia(0.55) saturate(2.2) hue-rotate(230deg) brightness(1.05)" : slimeTint();
+      drawChar(imgs.chars, idx, 18, 45, s.x, gy - air, s.face < 0, s.boss ? 1.5 : 1);
+      w.restore();
+      if (s.state !== "dying" && s.hp < maxHp)
+        pips(s.x, gy - air - (s.boss ? 24 : 17), Math.max(0, s.hp), maxHp, s.boss ? "#c080f0" : "#e0563c");
+    }});
+  }
+
+  const treePack = BPACKS.tree[biome], firePack = BPACKS.fire[biome];
+  sprites.push({ y: TREE.pos[1], f: () => {
+    const i = Math.floor(now / 90) % treePack.count;
+    w.drawImage(imgs.treeImgs[biome], i * treePack.w, 0, treePack.w, treePack.h,
+      TREE.pos[0] - treePack.anchor[0], TREE.pos[1] - treePack.anchor[1], treePack.w, treePack.h);
+  }});
+  sprites.push({ y: FIRE.pos[1], f: () => {
+    const i = Math.floor(now / 85) % firePack.count;
+    w.drawImage(imgs.fireImgs[biome], i * firePack.w, 0, firePack.w, firePack.h,
+      FIRE.pos[0] - firePack.anchor[0], FIRE.pos[1] - firePack.anchor[1], firePack.w, firePack.h);
+  }});
+
+  // flying arrows: shaft flutters between frames while in flight
+  const ARROW = PACKS.arrow;
+  for (const a of arrows) {
+    sprites.push({ y: a.y + 10, f: () => {
+      const fi = [0, 2, 1, 3][Math.floor(a.t * 22) % 4];
+      const dx = Math.round(a.x - ARROW.anchor[0]), dy = Math.round(a.y - ARROW.anchor[1]);
+      if (a.face > 0) {
+        w.drawImage(imgs.arrow, fi * ARROW.w, 0, ARROW.w, ARROW.h, dx, dy, ARROW.w, ARROW.h);
+      } else {
+        w.save(); w.translate(dx + ARROW.w, dy); w.scale(-1, 1);
+        w.drawImage(imgs.arrow, fi * ARROW.w, 0, ARROW.w, ARROW.h, 0, 0, ARROW.w, ARROW.h);
+        w.restore();
+      }
+    }});
+  }
+
+  sprites.sort((a, b) => a.y - b.y);
+  for (const sp of sprites) sp.f();
+
+  // ---- levelup sparks + rising banner ------------------------------------------------------
+  for (const p of sparks) {
+    w.globalAlpha = 1 - p.t / p.dur;
+    w.fillStyle = p.col;
+    w.fillRect(Math.round(p.x), Math.round(p.y), 2, 2);
+  }
+  w.globalAlpha = 1;
+  if (lvBanner > 0) {
+    const p = 1 - lvBanner / 1.4;
+    w.globalAlpha = lvBanner < 0.35 ? lvBanner / 0.35 : 1;
+    const t = lvBannerTxt;
+    ptext((BW - ptwid(t, 2)) / 2, 66 - p * 14, t, t === "FREE UPG!" ? "#c080f0" : "#ffd040", 2);
+    w.globalAlpha = 1;
+  }
+
+  // ---- damage floaters -------------------------------------------------------------------
+  for (const fl of floaters) {
+    const p = clamp(fl.t / 0.8, 0, 1);
+    w.globalAlpha = 1 - p;
+    ptext(fl.x - ptwid(fl.str, 1) / 2, fl.y - p * 10, fl.str, fl.crit ? "#ffd040" : "#e8e4d8");
+    w.globalAlpha = 1;
+  }
+
+  // ---- HUD: pixel panel, hearts, exp, gold, kill count, weapon icons ---------------------
+  const panel = (x, y, pw, ph) => {
+    w.fillStyle = "rgba(16,18,22,0.62)"; w.fillRect(x, y, pw, ph);
+    w.fillStyle = "rgba(210,214,220,0.25)";
+    w.fillRect(x, y, pw, 1); w.fillRect(x, y + ph - 1, pw, 1);
+    w.fillRect(x, y, 1, ph); w.fillRect(x + pw - 1, y, 1, ph);
+  };
+  panel(4, 4, 112, 46);
+  // hearts: 5 hearts, 2 HP each, half-heart for odd values
+  for (let i = 0; i < 5; i++) {
+    const hpHere = clamp(knight.hp - i * 2, 0, 2);
+    heart(9 + i * 9, 8, "#3a3f48");                       // empty
+    if (hpHere >= 2) heart(9 + i * 9, 8, "#e0563c");
+    else if (hpHere === 1) {
+      heart(9 + i * 9, 8, "#3a3f48");
+      w.fillStyle = "#e0563c";
+      w.fillRect(9 + i * 9, 9, 2, 2); w.fillRect(9 + i * 9, 10, 1, 1); // half fill
+    }
+  }
+  ptext(62, 9, "X" + slain, "#e8e4d8");
+  // level + exp bar
+  ptext(9, 17, "LV" + lv, "#f0c040");
+  const ebx = 30, ebw = 74, need = EXP_NEED[Math.min(lv - 1, EXP_NEED.length - 1)];
+  w.fillStyle = "#2a2f38"; w.fillRect(ebx, 18, ebw, 3);
+  w.fillStyle = lv >= 20 ? "#888888" : "#68c0e8";
+  w.fillRect(ebx, 18, Math.round(ebw * clamp(exp / need, 0, 1)), 3);
+  // gold
+  coin(13, 29);
+  ptext(19, 27, gold, "#f0c040");
+  // weapon icons: sword / axe / staff / bow, selected one framed
+  const icon = (kind, cx, cy, on) => {
+    if (on) {
+      w.fillStyle = "rgba(232,228,216,0.16)"; w.fillRect(cx - 6, cy - 6, 12, 13);
+      w.fillStyle = "#e8e4d8";
+      w.fillRect(cx - 6, cy - 6, 12, 1); w.fillRect(cx - 6, cy + 6, 12, 1);
+      w.fillRect(cx - 6, cy - 6, 1, 13); w.fillRect(cx + 5, cy - 6, 1, 13);
+    }
+    const st = "#b8c4cc", dk = "#6a7480";
+    if (kind === "sword") {
+      w.fillStyle = st; w.fillRect(cx, cy - 4, 1, 7); w.fillRect(cx - 1, cy - 3, 1, 6);
+      w.fillStyle = "#d8a43c"; w.fillRect(cx - 2, cy + 2, 5, 1);
+      w.fillStyle = "#8a5a30"; w.fillRect(cx, cy + 3, 1, 2);
+    } else if (kind === "axe") {
+      w.fillStyle = "#8a5a30"; w.fillRect(cx, cy - 4, 1, 9);
+      w.fillStyle = st; w.fillRect(cx - 3, cy - 4, 3, 4); w.fillRect(cx + 1, cy - 4, 3, 4);
+      w.fillStyle = dk; w.fillRect(cx - 3, cy - 1, 2, 1); w.fillRect(cx + 2, cy - 1, 2, 1);
+    } else if (kind === "bow") {
+      w.fillStyle = "#a06838";
+      w.fillRect(cx + 1, cy - 4, 1, 1); w.fillRect(cx + 2, cy - 3, 1, 7); w.fillRect(cx + 1, cy + 4, 1, 1);
+      w.fillStyle = "#d8d4c8"; w.fillRect(cx + 1, cy - 3, 1, 7);          // string
+      w.fillStyle = "#e8b83c"; w.fillRect(cx - 2, cy, 4, 1); w.fillRect(cx + 1, cy - 1, 1, 1); // arrow
+    } else {
+      w.fillStyle = "#8a5a30"; w.fillRect(cx, cy - 1, 1, 6);
+      w.fillStyle = "#d84040"; w.fillRect(cx - 2, cy - 5, 4, 4);
+      w.fillStyle = "#f09090"; w.fillRect(cx - 1, cy - 4, 1, 1);
+    }
+  };
+  WEAPONS.forEach((wp, i) => icon(["sword", "axe", "staff", "bow"][i], 15 + i * 20, 39, i === wIdx));
+  ptext(15 + 3 * 20 + 8, 36, "Q/E", "#9fb6c8");
+
+  // ---- upgrade panel (right side) ---------------------------------------------------------
+  const px0 = BW - 118, py0 = 4;
+  panel(px0, py0, 114, 92);
+  ptext(px0 + 6, py0 + 5, "UPGRADE", "#9fb6c8");
+  if (freeUps > 0) ptext(px0 + 52, py0 + 5, "FREE X" + freeUps, "#c080f0");  // milestone tokens
+  UPG.forEach((u, i) => {
+    const y = py0 + 15 + i * 10;
+    const cost = upCost(i);
+    ptext(px0 + 6, y, u.key + " " + u.name, uLv[i] ? "#e8e4d8" : "#79828c");
+    ptext(px0 + 56, y, "L" + uLv[i], "#68c0e8");
+    if (freeUps > 0) ptext(px0 + 78, y, "FREE", "#c080f0");
+    else {
+      coin(px0 + 72, y + 2);
+      ptext(px0 + 78, y, cost, gold >= cost ? "#f0c040" : "#596068");
+    }
+  });
+
+  // ---- flying coins (drawn above the HUD so they land on it) ------------------------------
+  for (const c of coins) {
+    if (c.t < 0) continue;
+    const p = clamp(c.t / c.dur, 0, 1);
+    const ez = 1 - (1 - p) * (1 - p);
+    coin(c.x + (13 - c.x) * ez, c.y + (29 - c.y) * p - c.arc * Math.sin(Math.PI * p));
+  }
+
+  // ---- game over overlay ---------------------------------------------------------
+  if (over) {
+    w.fillStyle = "rgba(14,16,20,0.55)";
+    w.fillRect(0, 0, BW, BH);
+    panel(BW / 2 - 100, 78, 200, 44);
+    const t1 = "SLAIN " + slain + "  LV " + lv;
+    ptext((BW - ptwid(t1, 2)) / 2, 86, t1, "#e8e4d8", 2);
+    if (Math.floor(performance.now() / 500) % 2 === 0)   // blinking prompt
+      ptext((BW - ptwid("PRESS R", 1)) / 2, 106, "PRESS R", "#9fb6c8", 1);
+  }
+
+  ctx.drawImage(wc, 0, 0, BW, BH, 0, 0, BW * SCALE, BH * SCALE);
+};
+
+// ---- loop ------------------------------------------------------------------------------------
+let last = 0;
+const frame = (now) => {
+  const dt = Math.min(0.05, (now - last) / 1000 || 0.016);
+  last = now;
+  update(dt);
+  draw(now);
+  requestAnimationFrame(frame);
+};
+
+Promise.all([
+  load("game_bg.png"), load("game_chars.png"),
+  ...BPACKS.tree.map((t) => load(t.src)), ...BPACKS.fire.map((f) => load(f.src)),
+  load("arrow_pack.png"),
+  // file:// opens fail fetch (CORS) — resolve anyway so the game still runs without sfx
+  ...["swing", "shoot", "hit", "die", "hurt", "coin", "level", "buy", "boss", "over", "swap"].map(
+    (n) => loadSfx(n).catch(() => {})
+  ),
+]).then(([bg, chars, ...rest]) => {
+  imgs.bg = bg; imgs.chars = chars;
+  imgs.treeImgs = rest.slice(0, BPACKS.tree.length);
+  imgs.fireImgs = rest.slice(BPACKS.tree.length, BPACKS.tree.length + BPACKS.fire.length);
+  imgs.arrow = rest[BPACKS.tree.length + BPACKS.fire.length];
+  buildBgs();
+  requestAnimationFrame(frame);
+});
+</script>
+</body>
+</html>

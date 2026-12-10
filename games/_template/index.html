@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>[게임 제목] — Pixel Games</title>
+  <style>
+    /* 게임별 스타일은 각자 여기서 관리해도 좋다 */
+    html, body { margin: 0; height: 100%; background: #1a1c2c; }
+    body { display: grid; place-items: center; }
+    canvas { image-rendering: pixelated; }
+    .back {
+      position: fixed; top: 12px; left: 12px;
+      color: #9aa0c3; text-decoration: none; font-family: sans-serif;
+    }
+  </style>
+</head>
+<body>
+  <a class="back" href="../../">← 전체 목록</a>
+  <canvas id="game" width="160" height="144"></canvas>
+  <script>
+    // 템플릿 데모: 클릭할 때마다 색이 바뀌는 격자를 그린다
+    const cv = document.getElementById("game");
+    cv.style.width = cv.width * 3 + "px";
+    cv.style.height = cv.height * 3 + "px";
+    const ctx = cv.getContext("2d");
+    const S = 8, COLS = cv.width / S, ROWS = cv.height / S;
+    const palette = ["#41d6c3", "#ffcd75", "#ef7d57", "#b13e53", "#38b764"];
+    let cells = Array.from({ length: COLS * ROWS }, () => Math.random() < 0.15 ? (Math.random() * palette.length) | 0 : -1);
+
+    function draw() {
+      ctx.fillStyle = "#262a40";
+      ctx.fillRect(0, 0, cv.width, cv.height);
+      cells.forEach((c, i) => {
+        if (c < 0) return;
+        ctx.fillStyle = palette[c];
+        ctx.fillRect((i % COLS) * S, ((i / COLS) | 0) * S, S, S);
+      });
+    }
+    cv.addEventListener("pointerdown", (e) => {
+      const r = cv.getBoundingClientRect();
+      const x = ((e.clientX - r.left) / r.width * COLS) | 0;
+      const y = ((e.clientY - r.top) / r.height * ROWS) | 0;
+      cells[y * COLS + x] = (Math.random() * palette.length) | 0;
+      draw();
+    });
+    draw();
+  </script>
+</body>
+</html>
