@@ -590,7 +590,9 @@ const update = (dt) => {
             d = Math.max(1, Math.round(d));
             s.hp -= d;
             s.kb = knight.face * wp.kb;
-            s.state = "hurt"; s.hurtT = 0;
+            // killing blow: go straight to the die anim, skip the hurt knock-back
+            if (s.hp <= 0) { s.state = "dying"; s.dieT = 0; }
+            else { s.state = "hurt"; s.hurtT = 0; }
             s.hopTo = null; s.hopFrom = null; // a hit mid-hop must not jam the mover
             floaters.push({ x: s.x, y: s.y - 14, t: 0, str: String(d), crit });
             play("hit", crit ? 1 : 0.7, sfxJit() * (crit ? 1.15 : 1));
@@ -720,7 +722,8 @@ const update = (dt) => {
           d = Math.max(1, Math.round(d));
           s.hp -= d;
           s.kb = a.face * a.kb;
-          s.state = "hurt"; s.hurtT = 0;
+          if (s.hp <= 0) { s.state = "dying"; s.dieT = 0; }
+          else { s.state = "hurt"; s.hurtT = 0; }
           s.hopTo = null; s.hopFrom = null;
           floaters.push({ x: s.x, y: s.y - 14, t: 0, str: String(d), crit });
           play("hit", crit ? 1 : 0.7, sfxJit() * (crit ? 1.15 : 1));
