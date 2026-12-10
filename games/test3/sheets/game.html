@@ -555,14 +555,25 @@ const update = (dt) => {
       // motion too — so investing in either visibly speeds up the attack
       knight.anim += dt * 1000 * st.atkSpd / st.cdr;
       const f = Math.floor(knight.anim / 60);
-      if (f >= 12) { knight.state = moving ? "walk" : "idle"; knight.anim = 0; }
-      else if (wp.projectile && f === 6 && !knight.arrowDone) {
+      // an unspent arrow release (f >= 6) always wins over ending the swing, so a
+      // fast tick that jumps past frame 12 still fires the bow (one-shot guard)
+      const arrowFire = wp.projectile && f >= 6 && !knight.arrowDone;
+      if (f >= 12 && !arrowFire) { knight.state = moving ? "walk" : "idle"; knight.anim = 0; }
+      else if (arrowFire) { // NOTE: >= 6, not === 6 — at high atkSpd (or low cdr) the anim clock can jump past frame 6 in one tick and the bow would never fire
         knight.arrowDone = true;   // release: fire the arrow
         play("shoot", 0.85, sfxJit());
-        arrows.push({
-          x: knight.x + knight.face * 14, y: knight.y - 21, x0: knight.x,
-          face: knight.face, t: 0, range: wp.range, spd: wp.spd, dmg: wp.dmg, kb: wp.kb,
-        });
+        // multishot: past 1.5 atkSpd the bow looses a volley — +1 arrow per +0.5
+        // atkSpd (max 4 total). Extra arrows hit for 70% and fan out slightly
+        // (y offset + speed jitter) so a maxed build fills the screen.
+        const shots = 1 + Math.max(0, Math.min(3, Math.floor((st.atkSpd - 1.5) * 2) + 1));
+        for (let j = 0; j < shots; j++) {
+          const off = (j - (shots - 1) / 2) * 4;   // fan so arrows overlap but stay readable
+          arrows.push({
+            x: knight.x + knight.face * 14, y: knight.y - 21 + off, x0: knight.x,
+            face: knight.face, t: 0, range: wp.range, spd: wp.spd + Math.abs(off) * 2,
+            dmg: wp.dmg, mul: j === 0 ? 1 : 0.7, kb: wp.kb,
+          });
+        }
       }
       else if (attackHits.has(f) && !wp.projectile) {
         for (const s of slimes) {
@@ -700,7 +711,7 @@ const update = (dt) => {
         // compare against the slime's body centre (s.y - 10), not its feet
         const hw = s.boss ? 10 : 7, hh = s.boss ? 20 : 14;
         if (Math.abs(s.x - a.x) < hw && Math.abs(s.y - (s.boss ? 15 : 10) - a.y) < hh) {
-          let d = a.dmg * st.dmg * st.atk;
+          let d = a.dmg * (a.mul || 1) * st.dmg * st.atk;
           const crit = Math.random() < st.crit;
           if (crit) d *= st.critMul;
           d = Math.max(1, Math.round(d));
