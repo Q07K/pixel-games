@@ -51,7 +51,7 @@ const sfxJit = () => 0.94 + Math.random() * 0.12;          // detune repeats so 
 let bgmEl = null;
 const startBgm = () => {
   AC.resume();
-  if (!bgmEl) { bgmEl = new Audio("bgm.wav"); bgmEl.loop = true; bgmEl.volume = 0.42; bgmEl.play(); }
+  if (!bgmEl) { bgmEl = new Audio("bgm.wav"); bgmEl.loop = true; bgmEl.volume = 0.34; bgmEl.play(); }
 };
 addEventListener("keydown", startBgm);
 addEventListener("pointerdown", startBgm);

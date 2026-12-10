@@ -70,14 +70,31 @@ const noiseBurst = (out, t0, dur, vol = 0.3, dec = 6, hp = false) => {
   }
 };
 
+// peak-normalize a buffer so every sfx sits at the same loudness
+const normed = (s, peak = 0.9) => {
+  let m = 0;
+  for (let i = 0; i < s.length; i++) m = Math.max(m, Math.abs(s[i]));
+  if (!m) return s;
+  const g = peak / m, out = new Float32Array(s.length);
+  for (let i = 0; i < s.length; i++) out[i] = s[i] * g;
+  return out;
+};
+
 // ---- sfx ---------------------------------------------------------------------------------
 const SFX = {};
 
-// sword swing: filtered noise sweep down
+// sword swing: air "whoosh" — noise through a closing lowpass, swell-then-fall envelope
 SFX.swing = () => {
-  const o = mk(0.16);
-  noiseBurst(o, 0, 0.15, 0.5, 4);
-  voice(o, 0, 0.14, 1600, { type: "saw", f1: 500, vol: 0.12, dec: 3 });
+  const o = mk(0.2);
+  let lp = 0, lp2 = 0;
+  for (let i = 0; i < o.length; i++) {
+    const k = i / o.length;
+    const cut = 0.5 * Math.pow(1 - k, 1.6) + 0.03;      // filter closes as the swing ends
+    const v = noise() * 2 - 1;
+    lp += cut * (v - lp); lp2 += cut * (lp - lp2);      // 2-pole = smoother air, less "pop"
+    const env = k < 0.2 ? k / 0.2 : Math.pow(1 - (k - 0.2) / 0.8, 1.5);
+    o[i] += lp2 * 2.4 * env;
+  }
   return o;
 };
 // bow: quick twang up + noise
@@ -88,11 +105,11 @@ SFX.shoot = () => {
   noiseBurst(o, 0, 0.05, 0.25, 8, true);
   return o;
 };
-// slime hit: squishy blip down
+// slime hit: punchy "tok" — short low thump + tiny click
 SFX.hit = () => {
-  const o = mk(0.11);
-  voice(o, 0, 0.1, 330, { type: "pulse", duty: 0.3, f1: 140, vol: 0.5, dec: 4 });
-  noiseBurst(o, 0, 0.03, 0.2, 9, true);
+  const o = mk(0.09);
+  voice(o, 0, 0.07, 210, { type: "sine", f1: 62, vol: 0.9, dec: 6, atk: 0.001 });
+  noiseBurst(o, 0, 0.018, 0.35, 10);
   return o;
 };
 // slime die: wobbly pop down
@@ -146,18 +163,19 @@ SFX.over = () => {
   voice(o, 0.84, 0.45, midiHz(57), { vol: 0.3, dec: 3, vib: 2, vibHz: 5 });
   return o;
 };
-// weapon swap: tick
+// weapon swap: metallic tick — click + short high ring
 SFX.swap = () => {
-  const o = mk(0.06);
-  noiseBurst(o, 0, 0.02, 0.3, 10, true);
-  voice(o, 0.015, 0.04, 1050, { type: "pulse", duty: 0.3, vol: 0.25, dec: 5 });
+  const o = mk(0.09);
+  noiseBurst(o, 0, 0.015, 0.5, 12, true);
+  voice(o, 0.01, 0.07, 1500, { type: "pulse", duty: 0.25, vol: 0.5, dec: 4 });
+  voice(o, 0.01, 0.05, 2250, { type: "tri", vol: 0.25, dec: 5 });
   return o;
 };
 
 // sfx: write .wav files AND a base64 manifest (game_sfx.js) so game.html works over file:// too
 const sfxB64 = {};
 for (const k of Object.keys(SFX))
-  sfxB64[k] = "data:audio/wav;base64," + saveWav("sfx_" + k + ".wav", SFX[k]()).toString("base64");
+  sfxB64[k] = "data:audio/wav;base64," + saveWav("sfx_" + k + ".wav", normed(SFX[k]())).toString("base64");
 fs.writeFileSync(
   "sheets/game_sfx.js",
   "window.SFX = " + JSON.stringify(sfxB64) + ";\n"
