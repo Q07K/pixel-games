@@ -44,7 +44,7 @@
 </head>
 <body>
 <canvas id="cv"></canvas>
-<div id="hint">방향키: 이동 · 스페이스: 공격 · Q/E·1/2/3: 무기 교체 · 4~0: 업그레이드 · R: 재시작 · 레벨업=회복, 5레벨마다 무료 업그레이드 + 변이 보스</div>
+<div id="hint">방향키: 이동 · 스페이스: 공격/다음 스테이지 · Q/E·1/2/3: 무기 교체 · 4~0,I: 업그레이드(스테이지 클리어 시) · R: 재시작 · 레벨업=회복, 5레벨마다 무료 업그레이드 + 변이 보스</div>
 <div id="intro">
   <div class="box">
     <h1>SLIME HUNT</h1>
@@ -55,9 +55,10 @@
       <tr><td class="k">Q / E</td><td>무기 교체 — 장검·도끼·지팡이·궁</td></tr>
       <tr><td class="k">1 2 3</td><td>장검·도끼·지팡이 바로 선택</td></tr>
       <tr><td class="k">4 ~ 0</td><td>골드로 업그레이드 (공속·크리·공격력·이속·쿨다운 등)</td></tr>
+      <tr><td class="k">I</td><td>INTEREST 업글 — 이자율 +5%</td></tr>
       <tr><td class="k">R</td><td>재시작</td></tr>
     </table>
-    <div class="tip">슬라임 잡으면 골드·경험치 · 레벨업 = 체력 회복<br>5레벨마다 무료 업그레이드 + 변이 보스 등장 (골드 x4)<br>레벨 5·10·15마다 숲→늪→화산→빙원으로 변신!</div>
+    <div class="tip">스테이지 목표 슬라임 수를 잡으면 CLEAR → 상점 오픈!<br>레벨업 = 체력 회복 · 5레벨마다 무료 업그레이드 + 변이 보스 (골드 x4)<br>레벨 5·10·15마다 숲→늪→화산→빙원으로 변신!</div>
     <div class="blink">PRESS ANY KEY</div>
   </div>
 </div>
@@ -74,6 +75,15 @@ const cv = document.getElementById("cv");
 const ctx = cv.getContext("2d");
 cv.width = BW * SCALE; cv.height = BH * SCALE;
 ctx.imageSmoothingEnabled = false;
+
+// ---- responsive: keep the pixel canvas crisp and fit it to any window --------------------
+const fit = () => {
+  const s = Math.min(innerWidth / (BW * SCALE), innerHeight / (BH * SCALE));
+  cv.style.width = Math.round(BW * SCALE * s) + "px";
+  cv.style.height = Math.round(BH * SCALE * s) + "px";
+};
+fit();
+addEventListener("resize", fit);
 
 const wc = document.createElement("canvas");
 wc.width = BW; wc.height = BH;
@@ -94,11 +104,21 @@ const play = (name, vol = 1, rate = 1) => {
   src.connect(g); g.connect(AC.destination); src.start();
 };
 const sfxJit = () => 0.94 + Math.random() * 0.12;          // detune repeats so hits feel less robotic
-let bgmEl = null;
-const startBgm = () => {
-  AC.resume();
-  if (!bgmEl) { bgmEl = new Audio("bgm.wav"); bgmEl.loop = true; bgmEl.volume = 0.34; bgmEl.play(); }
+// one looping track per chapter (forest / swamp / volcano / ice) — swapped when the biome flips
+const bgms = [null, null, null, null];
+let bgmCh = -1;
+const setBgm = (i) => {
+  if (i === bgmCh) return;
+  bgmCh = i;
+  if (!bgms[i]) {
+    bgms[i] = new Audio("bgm_ch" + i + ".wav");
+    bgms[i].loop = true; bgms[i].volume = 0.34;
+  }
+  for (let k = 0; k < 4; k++) if (k !== i && bgms[k]) bgms[k].pause();
+  const el = bgms[i];
+  if (el.paused) { el.currentTime = 0; el.play(); }
 };
+const startBgm = () => { AC.resume(); setBgm(biome); };
 addEventListener("keydown", startBgm);
 addEventListener("pointerdown", startBgm);
 
@@ -120,7 +140,7 @@ const TUT = [
   { id: "move",   text: "방향키로 움직여보기" },
   { id: "attack", text: "SPACE 눌러서 공격하기" },
   { id: "kill",   text: "슬라임 잡기! (피해량이 1 이상이면 한 번에)" },
-  { id: "buy",    text: "4~0 키로 골드 업그레이드 사기" },
+  { id: "buy",    text: "스테이지 클리어 후 상점에서 4~0 키로 업그레이드 사기" },
   { id: "swap",   text: "Q / E 로 무기 교체해보기" },
   { id: "level",  text: "슬라임을 잡아 경험치를 채워 레벨업" },
 ];
@@ -237,7 +257,7 @@ let wIdx = 0;
 // ---- progression: level, exp, gold, upgrades -------------------------------------
 const EXP_NEED = [10, 14, 19, 25, 32, 40, 49, 59, 70, 82, 95, 109, 124, 140, 157, 175, 194, 214, 235];
 let lv = 1, exp = 0, gold = 0;
-let uLv = [0, 0, 0, 0, 0, 0, 0];  // weapon / atkSpd / crit / critDmg / atk / move / cdr
+let uLv = [0, 0, 0, 0, 0, 0, 0, 0];  // weapon / atkSpd / crit / critDmg / atk / move / cdr / interest
 let freeUps = 0;                    // milestone rewards: free upgrade tokens
 const UPG = [
   { key: "4", name: "WEAPON", base: 25, step: 25 },
@@ -247,10 +267,28 @@ const UPG = [
   { key: "8", name: "ATTACK", base: 25, step: 20 },
   { key: "9", name: "MOVESPD", base: 15, step: 12 },
   { key: "0", name: "CDR", base: 25, step: 20 },
+  { key: "I", name: "INTEREST", base: 30, step: 25 },  // gold earned at every stage clear
 ];
 const upCost = (i) => UPG[i].base + uLv[i] * UPG[i].step;
+// ---- stage flow: clear the slime quota -> shop phase (upgrades) -> next stage ------------
+let stage = 1, stageKills = 0, stageGoal = 10, phase = "hunt";   // "hunt" | "shop"
+const stageTarget = () => 10 + (stage - 1) * 4;
+const interestRate = () => 0.10 + 0.05 * uLv[7];
+let banked = 0;                                       // gold added by the last clear's interest
+const nextStage = () => {
+  stage++;
+  stageKills = 0;
+  stageGoal = stageTarget();
+  phase = "hunt";
+  buildBgs();                                         // the new stage re-dresses the map
+};
+const interestPay = () => {
+  banked = Math.floor(gold * interestRate());
+  gold += banked;
+};
 const buy = (i) => {
-  if (freeUps > 0) freeUps--;                    // milestone token: free upgrade
+  if (phase === "hunt") return;                        // upgrades only during the stage-clear shop
+  if (freeUps > 0) freeUps--;                         // milestone token: free upgrade
   else if (gold >= upCost(i)) gold -= upCost(i);
   else return;
   uLv[i]++;
@@ -294,7 +332,11 @@ const gainExp = (n) => {
   while (lv < 20 && exp >= EXP_NEED[lv - 1]) {
     exp -= EXP_NEED[lv - 1]; lv++; levelFx();
     const nb = biomeOf();                    // biome flips on the same 5-level marks
-    if (nb !== biome) { prevBiome = biome; biome = nb; biomeFade = BIOME_FADE; }
+    if (nb !== biome) {
+      prevBiome = biome; biome = nb; biomeFade = BIOME_FADE;
+      buildBgs();                            // new chapter: rebuild the map + its bgm
+      setBgm(biome);
+    }
   }
 };
 
@@ -356,6 +398,17 @@ const slimeTint = () => SLIME_TINT[biomeOf()];
 const BIOME_FADE = 0.9;
 let biome = 0, prevBiome = 0, biomeFade = 0;
 let bgCans = [];
+// the same chapter comes back every 4 stages — each lap shifts the map's hue so the
+// familiar biome still reads as a new land
+const HUE_CYCLE = [
+  "none",
+  "hue-rotate(150deg) saturate(1.25) brightness(1.03)",
+  "hue-rotate(75deg) saturate(1.2)",
+  "hue-rotate(255deg) saturate(1.15)",
+];
+const lapOf = () => Math.floor((stage - 1) / 4);
+// seeded rng: every stage rebuilds the same decoration layout for its whole lifetime
+const srnd = (s) => { let x = (s * 48271 + 11) >>> 0 || 1; return () => (x = (x * 16807) % 2147483647) / 2147483647; };
 
 const decoShroom = (g, x, y, cap) => {
   g.fillStyle = "#d8ccb4"; g.fillRect(x - 1, y - 2, 2, 3);                     // stem
@@ -374,6 +427,7 @@ const decoCrystal = (g, x, y) => {
   g.fillStyle = "#e8f4fb"; g.fillRect(x, y - 6, 1, 5);                          // highlight
 };
 const buildBgs = () => {
+  const lap = lapOf();
   bgCans = [null, null, null, null].map((_, i) => {
     const c = document.createElement("canvas"); c.width = BW; c.height = BH;
     const g = c.getContext("2d"); g.imageSmoothingEnabled = false;
@@ -385,15 +439,37 @@ const buildBgs = () => {
       g.fillStyle = TINT[i]; g.fillRect(0, 0, BW, BH);
       g.globalCompositeOperation = "source-over";
     }
-    if (i === 1) {   // swamp: mushrooms
+    // later laps of the same chapter: shift the whole map's colour
+    const hue = HUE_CYCLE[lap % HUE_CYCLE.length];
+    if (hue !== "none") {
+      g.filter = hue;
+      g.drawImage(c, 0, 0);
+      g.filter = "none";
+    }
+    // per-stage seeded decoration layout — every stage looks different, and stays that
+    // way until the stage is cleared
+    const R = srnd(stage * 7 + i * 131);
+    const rr = (a, b) => a + R() * (b - a);
+    if (i === 0) {   // forest: flowers + pebbles
+      for (let k = 0; k < 14; k++) {
+        const x = rr(20, BW - 22), y = rr(PLAY.y0 + 10, BH - 8);
+        g.fillStyle = ["#e0563c", "#f0c040", "#c080f0", "#e8e4d8"][k % 4];
+        g.fillRect(x, y, 2, 2); g.fillRect(x + 1, y - 1, 1, 1);   // tiny flower
+        g.fillStyle = "#4a7a3a"; g.fillRect(x + 1, y + 2, 1, 2);
+      }
+      for (let k = 0; k < 8; k++) {
+        const x = rr(16, BW - 18), y = rr(PLAY.y0 + 14, BH - 6);
+        g.fillStyle = "#8a8f98"; g.fillRect(x, y, 3, 2); g.fillRect(x + 1, y - 1, 1, 1);
+      }
+    } else if (i === 1) {   // swamp: mushrooms
       for (let k = 0; k < 12; k++)
-        decoShroom(g, rnd(20, BW - 22), rnd(PLAY.y0 + 10, BH - 10), k % 2 ? "#a058c0" : "#c85070");
+        decoShroom(g, rr(20, BW - 22), rr(PLAY.y0 + 10, BH - 10), k % 2 ? "#a058c0" : "#c85070");
     } else if (i === 2) {   // volcano: glowing rocks (the lava vent prop handles the fire)
-      for (let k = 0; k < 7; k++) decoLavaRock(g, rnd(20, BW - 22), rnd(PLAY.y0 + 12, BH - 10));
+      for (let k = 0; k < 7; k++) decoLavaRock(g, rr(20, BW - 22), rr(PLAY.y0 + 12, BH - 10));
     } else if (i === 3) {   // ice: crystals + snow specks
-      for (let k = 0; k < 10; k++) decoCrystal(g, rnd(20, BW - 24), rnd(PLAY.y0 + 12, BH - 8));
+      for (let k = 0; k < 10; k++) decoCrystal(g, rr(20, BW - 24), rr(PLAY.y0 + 12, BH - 8));
       g.fillStyle = "rgba(240,248,255,0.7)";
-      for (let k = 0; k < 60; k++) g.fillRect(rnd(8, BW - 9), rnd(PLAY.y0, BH - 5), 1, 1);
+      for (let k = 0; k < 60; k++) g.fillRect(rr(8, BW - 9), rr(PLAY.y0, BH - 5), 1, 1);
     }
     return c;
   });
@@ -426,6 +502,8 @@ addEventListener("keydown", (e) => {
   if (e.code === "Digit8") buy(4);
   if (e.code === "Digit9") buy(5);
   if (e.code === "Digit0") buy(6);
+  if (e.code === "KeyI") buy(7);
+  if (e.code === "Space" && phase === "shop") nextStage();
   if (e.code === "KeyR" && over) reset();
 });
 addEventListener("keyup", (e) => { keys[e.code] = false; });
@@ -435,8 +513,11 @@ const reset = () => {
   knight.x = BW / 2; knight.y = 160;
   slimes.length = 0; coins.length = 0; floaters.length = 0; arrows.length = 0; sparks.length = 0;
   slain = 0; over = false; lvBanner = 0; freeUps = 0;
+  stage = 1; stageKills = 0; stageGoal = stageTarget(); phase = "hunt"; banked = 0;
   biome = 0; prevBiome = 0; biomeFade = 0;
-  lv = 1; exp = 0; gold = 0; uLv = [0, 0, 0, 0, 0, 0, 0];
+  lv = 1; exp = 0; gold = 0; uLv = [0, 0, 0, 0, 0, 0, 0, 0];
+  buildBgs();                                         // fresh random stage decos
+  setBgm(0);
   for (let i = 0; i < SQUAD; i++) spawnSlime();
 };
 
@@ -543,12 +624,22 @@ const update = (dt) => {
         if (s.dieT >= lens[5] + 700) s.dead = true;
         if (!s.counted && s.dieT > 300) {
           slain++; s.counted = true;
+          stageKills++;
           tutDo("kill");
           const base = 5 + lv;                       // gold now scales with level
           const g = s.boss ? base * 4 : base;
           gold += g;
           gainExp(s.boss ? 6 : 2);
           spawnCoins(s.x, s.y, g);
+          // ---- stage quota cleared: pay interest, open the shop phase ----
+          if (phase === "hunt" && stageKills >= stageGoal) {
+            phase = "shop";
+            interestPay();
+            play("level");
+            lvBanner = 1.4;
+            lvBannerTxt = "STAGE " + stage + " CLEAR!";
+            floaters.push({ x: BW / 2, y: 84, t: 0, str: "+" + banked + "G INTEREST", crit: true });
+          }
           play("die", 0.9, sfxJit() * (s.boss ? 0.7 : 1));
           play("coin", 0.75, sfxJit());
           if (s.boss) burst(s.x, s.y - 8, ["#c080f0", "#ffd040"], 10);
@@ -819,9 +910,18 @@ const draw = (now) => {
   WEAPONS.forEach((wp, i) => icon(["sword", "axe", "staff", "bow"][i], 15 + i * 20, 39, i === wIdx));
   ptext(15 + 3 * 20 + 8, 36, "Q/E", "#9fb6c8");
 
+  // ---- stage progress (top centre) ----------------------------------------------------------
+  const spw = 92, sx = (BW - spw) / 2;
+  panel(sx, 4, spw, 15);
+  ptext(sx + 6, 8, "STAGE " + stage + "  " + Math.min(stageKills, stageGoal) + "/" + stageGoal,
+    phase === "shop" ? "#8ec87e" : "#e8e4d8");
+  w.fillStyle = "#2a2f38"; w.fillRect(sx + 4, 14, spw - 8, 2);
+  w.fillStyle = phase === "shop" ? "#8ec87e" : "#f0c040";
+  w.fillRect(sx + 4, 14, Math.round((spw - 8) * clamp(stageKills / stageGoal, 0, 1)), 2);
+
   // ---- upgrade panel (right side) ---------------------------------------------------------
   const px0 = BW - 118, py0 = 4;
-  panel(px0, py0, 114, 92);
+  panel(px0, py0, 114, 110);
   ptext(px0 + 6, py0 + 5, "UPGRADE", "#9fb6c8");
   if (freeUps > 0) ptext(px0 + 52, py0 + 5, "FREE X" + freeUps, "#c080f0");  // milestone tokens
   UPG.forEach((u, i) => {
@@ -835,6 +935,10 @@ const draw = (now) => {
       ptext(px0 + 78, y, cost, gold >= cost ? "#f0c040" : "#596068");
     }
   });
+  // phase hint + current interest rate
+  const hintY = py0 + 15 + UPG.length * 10 + 3;
+  if (phase === "shop") ptext(px0 + 6, hintY, "SPACE NEXT  INT " + Math.round(interestRate() * 100) + "%", "#8ec87e");
+  else ptext(px0 + 6, hintY, "SHOP AT STAGE END", "#79828c");
 
   // ---- flying coins (drawn above the HUD so they land on it) ------------------------------
   for (const c of coins) {

@@ -10,4 +10,4 @@ http.createServer((req, res) => {
   if (!f.startsWith(ROOT) || !fs.existsSync(f)) { res.writeHead(404); res.end("nf"); return; }
   res.writeHead(200, { "content-type": MIME[path.extname(f)] || "application/octet-stream" });
   fs.createReadStream(f).pipe(res);
-}).listen(8000, () => console.log("http://localhost:8000"));
+}).listen(process.env.PORT || 8000, () => console.log("http://localhost:" + (process.env.PORT || 8000)));
